@@ -1,5 +1,23 @@
 # The Family Rounders Cup
 
+A serverless AWS web app for a family rounders tournament: captains log in,
+add players and submit scores, and everyone sees a live league table and
+bracket from their phone. Built as my AWS portfolio project.
+
+[![CI](https://github.com/CyberCourtney/family-reunion-sports-day/actions/workflows/ci.yml/badge.svg)](https://github.com/CyberCourtney/family-reunion-sports-day/actions/workflows/ci.yml)
+[![Deploy](https://github.com/CyberCourtney/family-reunion-sports-day/actions/workflows/deploy.yml/badge.svg)](https://github.com/CyberCourtney/family-reunion-sports-day/actions/workflows/deploy.yml)
+
+**Live app:** https://d23lzmogmj156y.cloudfront.net/
+
+![Architecture diagram: browser and GitHub Actions on the outside, an AWS Cloud boundary containing CloudFront and S3 for frontend delivery, API Gateway and Cognito for API and auth, Lambda for compute, and DynamoDB for data, with an IAM role and CloudFormation handling deploys](docs/images/architecture-diagram.svg)
+
+**Stack:** CloudFront + S3 (frontend) · API Gateway + Cognito (API and
+auth) · Lambda (Node.js) · DynamoDB (on-demand) · all defined in
+CloudFormation and deployed by GitHub Actions over OIDC, with no stored
+AWS keys.
+
+## Why I built it
+
 It started with rain. Halfway through the final of our family rounders
 tournament, the sky opened, the paper scoresheet turned to mush, and
 nobody could agree what the score actually was. We ended up tracking it
@@ -25,8 +43,6 @@ Everything's defined as code and deployed through a real CI/CD pipeline,
 and I've kept the actual bugs I hit building this in here too, not just
 the polished end result.
 
-**Live app:** https://d23lzmogmj156y.cloudfront.net/
-
 <p align="center">
   <img src="docs/images/screenshot-home.jpg" alt="Home page: countdown, teams, and tournament bracket" width="170">
   <img src="docs/images/screenshot-login.jpg" alt="Captain login" width="170">
@@ -51,9 +67,7 @@ guessing.
 
 ## Architecture
 
-![Architecture diagram: browser and GitHub Actions on the outside, an AWS Cloud boundary containing CloudFront and S3 for frontend delivery, API Gateway and Cognito for API and auth, Lambda for compute, and DynamoDB for data, with an IAM role and CloudFormation handling deploys](docs/images/architecture-diagram.svg)
-
-It's fully serverless, so there are no servers to patch and I only pay
+The diagram at the top shows the whole system. It's fully serverless, so there are no servers to patch and I only pay
 for what actually gets used. Everything above is defined as code in
 [`cloudformation/template.yaml`](cloudformation/template.yaml).
 
@@ -74,10 +88,30 @@ too. A direct push gets rejected.
 `frontend/` or the workflow itself changed, so a docs-only change doesn't
 redeploy anything.
 
-It logs in to AWS with OIDC, not stored keys. GitHub proves who it is, and
-AWS hands out short-lived credentials to one specific role, only for this
-repo's `main` branch. The role is scoped to this project's resources and
-can't edit itself ([IAM.md](docs/IAM.md)).
+### How the deploy logs in to AWS (OIDC)
+
+There are no AWS access keys stored in GitHub. Each deploy gets
+short-lived credentials instead:
+
+1. The `deploy.yml` job has `id-token: write`, so GitHub issues it a
+   signed OIDC token saying which repo and branch it's running for.
+2. `aws-actions/configure-aws-credentials` sends that token to AWS STS
+   (`AssumeRoleWithWebIdentity`) for the `sports-day-github-actions-deploy`
+   role.
+3. The role's [trust policy](bootstrap/deploy-role-trust-policy.json)
+   only accepts tokens from GitHub's OIDC provider, with audience
+   `sts.amazonaws.com`, for **this repo's `main` branch**. A pull request,
+   another branch or a fork can't assume it.
+4. STS returns credentials that expire after about an hour, so there's
+   nothing long-lived to leak or rotate.
+5. The role's [permissions](bootstrap/deploy-role-policy.json) are scoped
+   to this project's resources, and it can't edit its own policy
+   ([IAM.md](docs/IAM.md)).
+
+The first two deploys failed at step 3, and CloudTrail showed why: GitHub
+puts the owner's and repo's numeric IDs in the token's `sub` claim, so the
+trust policy has to match that exact form (see the note in
+[`deploy.yml`](.github/workflows/deploy.yml)).
 
 CloudFormation keeps the state of the stack itself, so there's no state
 file to store or lock. The few things that sit outside the stack on
